@@ -1,0 +1,39 @@
+agent_name: pong-001
+reset: false
+seed: 42
+
+run:
+  episodes: 2000
+
+environment:
+  env_id: ALE/Pong-v5
+  max_steps: 5000
+  render_mode: rgb_array
+  frame_delay: 0.0
+  obs_type: grayscale
+
+evaluation:
+  active: true
+  interval: 50
+  episodes: 20
+
+dashboard:
+  baseline_agent: random
+
+dqn:
+  memory_capacity: 100000
+  gradient_steps_per_train: 150
+  mini_batch_size: 32
+  warmup_size: 20000
+  epsilon_decay_steps: 2500
+  sampling_strategy: PER
+  priority_alpha: 0.5
+  importance_beta_start: 0.4
+  importance_beta_end: 1.0
+  target_sync_interval: 500
+  gamma: 0.99
+  epsilon_start: 1.0
+  epsilon_end: 0.05
+  learning_rate: 0.0001
+  max_grad_norm: 10.0
+  diagnostics: false
