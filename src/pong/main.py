@@ -77,13 +77,13 @@ def _settings_from_config(config: ExperimentConfig) -> PongSettings:
     return PongSettings(
         agent_name=config.agent_name,
         env_id=config.environment.env_id,
-        episodes=config.run.episodes,
+        decisions=config.run.decisions,
         max_steps=config.environment.max_steps,
         render_mode=config.environment.render_mode,
         frame_delay=config.environment.frame_delay,
         obs_type=config.environment.obs_type,
         evaluation_active=config.evaluation.active,
-        evaluation_interval=config.evaluation.interval,
+        evaluation_interval_decisions=config.evaluation.interval_decisions,
         evaluation_episodes=config.evaluation.episodes,
         seed=config.seed,
     )
@@ -113,12 +113,17 @@ def main() -> None:
             raise SystemExit(f"Configuration error: {error}") from error
         settings = _settings_from_config(config)
         reporter = Reporter(config.agent_name, seed=config.seed)
+        if agent.training_decisions != reporter.training_decisions:
+            raise SystemExit(
+                "Configuration error: checkpoint and report decision counters do not "
+                "match; set reset: true to start a fresh experiment"
+            )
         runtime = RuntimeController(
             config.agent_name,
-            configured_episodes=config.run.episodes,
+            configured_decisions=config.run.decisions,
             controls=EvaluationControls(
                 active=config.evaluation.active,
-                interval=config.evaluation.interval,
+                interval_decisions=config.evaluation.interval_decisions,
                 episodes=config.evaluation.episodes,
             ),
         )

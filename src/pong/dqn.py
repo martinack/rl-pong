@@ -41,9 +41,10 @@ class DQNAgent(Agent):
         self,
         memory_capacity: int = 100_000,
         gradient_steps_per_train: int = 200,
+        training_interval_decisions: int = 2_500,
         mini_batch_size: int = 32,
         warmup_size: int = 20_000,
-        epsilon_decay_steps: int = 2500,
+        epsilon_decay_decisions: int = 24_980_000,
         sampling_strategy: str = "PER",
         priority_alpha: float = 0.5,
         importance_beta_start: float = 0.4,
@@ -60,6 +61,8 @@ class DQNAgent(Agent):
         super().__init__()
         if gradient_steps_per_train <= 0:
             raise ValueError("gradient_steps_per_train must be positive")
+        if training_interval_decisions <= 0:
+            raise ValueError("training_interval_decisions must be positive")
         if mini_batch_size <= 0:
             raise ValueError("mini_batch_size must be positive")
         if warmup_size < gradient_steps_per_train:
@@ -70,8 +73,8 @@ class DQNAgent(Agent):
             raise ValueError("warmup_size must be at least mini_batch_size")
         if memory_capacity < warmup_size:
             raise ValueError("memory_capacity must be at least warmup_size")
-        if epsilon_decay_steps <= 0:
-            raise ValueError("epsilon_decay_steps must be positive")
+        if epsilon_decay_decisions <= 0:
+            raise ValueError("epsilon_decay_decisions must be positive")
         if target_sync_interval <= 0:
             raise ValueError("target_sync_interval must be positive")
         if not 0 <= gamma < 1:
@@ -102,9 +105,11 @@ class DQNAgent(Agent):
         self.learning_rate = learning_rate
         self.max_grad_norm = max_grad_norm
         self.gradient_steps_per_train = gradient_steps_per_train
+        self.training_interval_decisions = training_interval_decisions
         self.mini_batch_size = mini_batch_size
         self.warmup_size = warmup_size
-        self.epsilon_decay_steps = epsilon_decay_steps
+        self.epsilon_decay_decisions = epsilon_decay_decisions
+        self.training_decisions = 0
         self.trainings = 0
         self.optimizer_steps = 0
         self.optimizer: optim.Optimizer | None = None
@@ -173,6 +178,15 @@ class DQNAgent(Agent):
 
     def observe(self, reward: float, new_state: ObsType, done: bool) -> int:
         self.memory.push(self.state, self.action, reward, new_state, done)
+        self.training_decisions += 1
+        progress = min(
+            1.0,
+            max(0, self.training_decisions - self.warmup_size)
+            / self.epsilon_decay_decisions,
+        )
+        self.epsilon = self.epsilon_start + progress * (
+            self.epsilon_end - self.epsilon_start
+        )
 
     def train_step(self, memories: list[Transition]) -> float:
         indices, states, actions, rewards, next_states, dones, _ = zip(*memories)
@@ -215,12 +229,17 @@ class DQNAgent(Agent):
         return loss.item()
 
     def train(self) -> float:
-        # Phase 1: Warmup
-        if len(self.memory) < self.warmup_size:
+        decisions_after_warmup = self.training_decisions - self.warmup_size
+        if (
+            decisions_after_warmup <= 0
+            or decisions_after_warmup % self.training_interval_decisions != 0
+        ):
             return None
 
         if isinstance(self.memory.sampler, PrioritizedExperienceSampler):
-            progress = min(1.0, self.trainings / self.epsilon_decay_steps)
+            progress = min(
+                1.0, decisions_after_warmup / self.epsilon_decay_decisions
+            )
             beta = self.importance_beta_start + progress * (
                 self.importance_beta_end - self.importance_beta_start
             )
@@ -271,11 +290,6 @@ class DQNAgent(Agent):
         ) / (self.trainings + 1)
 
         self.trainings += 1
-        progress = min(1.0, self.trainings / self.epsilon_decay_steps)
-        self.epsilon = self.epsilon_start + progress * (
-            self.epsilon_end - self.epsilon_start
-        )
-
         if self.diagnostics:
             self._log_training_diagnostics(
                 training_loss_average,
@@ -477,9 +491,10 @@ class AgentManager:
             {
                 "memory_capacity": agent.memory.capacity,
                 "gradient_steps_per_train": agent.gradient_steps_per_train,
+                "training_interval_decisions": agent.training_interval_decisions,
                 "mini_batch_size": agent.mini_batch_size,
                 "warmup_size": agent.warmup_size,
-                "epsilon_decay_steps": agent.epsilon_decay_steps,
+                "epsilon_decay_decisions": agent.epsilon_decay_decisions,
                 "sampling_strategy": agent.sampling_strategy,
                 "priority_alpha": agent.priority_alpha,
                 "importance_beta_start": agent.importance_beta_start,
@@ -497,6 +512,7 @@ class AgentManager:
                 "target_network": agent.target_network.state_dict(),
                 "optimizer": agent.optimizer.state_dict(),
                 "epsilon": agent.epsilon,
+                "training_decisions": agent.training_decisions,
                 "trainings": agent.trainings,
                 "optimizer_steps": agent.optimizer_steps,
                 "average_loss": agent.average_loss,
@@ -527,6 +543,16 @@ class AgentManager:
                     "checkpoint hyperparameters do not match this configuration; set reset: true to start a fresh experiment"
                 )
 
+        required_decision_fields = {
+            "training_interval_decisions",
+            "epsilon_decay_decisions",
+            "training_decisions",
+        }
+        if not required_decision_fields <= checkpoint.keys():
+            raise ValueError(
+                "checkpoint predates decision-based training; set reset: true to start a fresh experiment"
+            )
+
         agent: DQNAgent = DQNAgent(
             agent_name=self.agent_name,
             **(
@@ -537,9 +563,14 @@ class AgentManager:
                     "gradient_steps_per_train": checkpoint.get(
                         "gradient_steps_per_train", checkpoint.get("batch_size", 200)
                     ),
+                    "training_interval_decisions": checkpoint[
+                        "training_interval_decisions"
+                    ],
                     "mini_batch_size": checkpoint["mini_batch_size"],
                     "warmup_size": checkpoint["warmup_size"],
-                    "epsilon_decay_steps": checkpoint["epsilon_decay_steps"],
+                    "epsilon_decay_decisions": checkpoint[
+                        "epsilon_decay_decisions"
+                    ],
                     "sampling_strategy": checkpoint.get("sampling_strategy", "PER"),
                     "priority_alpha": checkpoint.get("priority_alpha", 0.5),
                     "importance_beta_start": checkpoint.get(
@@ -562,6 +593,7 @@ class AgentManager:
         agent.target_network.load_state_dict(checkpoint["target_network"])
         agent.optimizer.load_state_dict(checkpoint["optimizer"])
         agent.epsilon = checkpoint["epsilon"]
+        agent.training_decisions = checkpoint["training_decisions"]
         agent.trainings = checkpoint["trainings"]
         agent.optimizer_steps = checkpoint.get(
             "optimizer_steps", agent.trainings * agent.gradient_steps_per_train

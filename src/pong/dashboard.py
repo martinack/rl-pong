@@ -28,6 +28,7 @@ def read_evaluation_rows(agent_name: str) -> tuple[list[dict[str, float | int]],
                     rows.append(
                         {
                             "episode": int(row["episode"]),
+                            "training_decisions": int(row["training_decisions"]),
                             "mean_reward": float(row["mean_reward"]),
                             "ci_lower": float(row["ci_lower"]),
                             "ci_upper": float(row["ci_upper"]),
@@ -56,6 +57,10 @@ def read_training_rows(
                     rows.append(
                         {
                             "episode": int(row["episode"]),
+                            "training_decisions": int(row.get("training_decisions", 0)),
+                            "episode_complete": row.get(
+                                "episode_complete", "True"
+                            ).strip().lower() == "true",
                             "reward": float(row["reward"]),
                             "loss": float(loss) if loss not in {None, ""} else None,
                         }
@@ -97,10 +102,9 @@ def _add_play_reward_rolling_average(
     """Overlay the rolling normal-play reward without mixing it into evaluation data."""
     if not rows:
         return
-    episodes, _ = _cumulative_episode_numbers(rows)
     rewards = [float(row["reward"]) for row in rows]
     figure.add_scatter(
-        x=episodes,
+        x=[int(row["training_decisions"]) for row in rows],
         y=_rolling_average(rewards, window),
         mode="lines",
         line={
@@ -125,12 +129,11 @@ def _add_evaluation_averages(
     if not rows:
         return
 
-    episodes, _ = _cumulative_episode_numbers(rows)
     rewards = [float(row["mean_reward"]) for row in rows]
     running_average = _rolling_average(rewards, window)
     overall_average = _mean(rewards)
     figure.add_scatter(
-        x=episodes,
+        x=[int(row["training_decisions"]) for row in rows],
         y=running_average,
         mode="lines",
         line={"color": "#2ca02c", "width": 3},
@@ -184,7 +187,7 @@ def evaluation_figure(
         _add_play_reward_rolling_average(figure, play_rows)
     figure.update_layout(
         title="Greedy evaluation reward",
-        xaxis_title="Cumulative training episodes",
+        xaxis_title="Training decisions",
         yaxis_title="Mean total episode reward",
         template="plotly_white",
         legend_title="Agent",
@@ -204,7 +207,7 @@ def _add_agent_series(
 ) -> None:
     if not rows:
         return
-    x, run_numbers = _cumulative_episode_numbers(rows)
+    x = [int(row["training_decisions"]) for row in rows]
     lower = [row["ci_lower"] for row in rows]
     upper = [row["ci_upper"] for row in rows]
     means = [row["mean_reward"] for row in rows]
@@ -234,10 +237,10 @@ def _add_agent_series(
         mode="lines+markers",
         line={"color": color},
         name=agent_name,
-        customdata=[[run, row["episode"]] for run, row in zip(run_numbers, rows)],
+        customdata=[[row["episode"]] for row in rows],
         hovertemplate=(
-            "Cumulative episode %{x}<br>"
-            "Run %{customdata[0]}, episode %{customdata[1]}<br>"
+            "Training decisions %{x}<br>"
+            "Episode %{customdata[0]}<br>"
             "Mean reward %{y:.2f}<extra>%{fullData.name}</extra>"
         ),
     )
@@ -368,12 +371,12 @@ def _render_live_dashboard(st: Any, config: ExperimentConfig) -> None:
     metrics[1].metric("Started", status.get("started_at", "—") if status else "—")
     metrics[2].metric("Runtime", runtime_duration(status))
     metrics[3].metric(
-        "Episodes",
-        f"{status.get('completed_episodes', 0)}/{status.get('configured_episodes', config.run.episodes)}"
+        "Decisions",
+        f"{status.get('completed_decisions', 0)}/{status.get('configured_decisions', config.run.decisions)}"
         if status
-        else f"0/{config.run.episodes}",
+        else f"0/{config.run.decisions}",
     )
-    metrics[4].metric("Training calls", status.get("training_calls", 0) if status else 0)
+    metrics[4].metric("Optimizer steps", status.get("optimizer_steps", 0) if status else 0)
     metrics[5].metric("Epsilon", _format_number(status.get("epsilon")) if status else "—")
 
     latest = st.columns(2)
@@ -435,20 +438,10 @@ def _render_live_dashboard(st: Any, config: ExperimentConfig) -> None:
     if not running:
         st.info("Controls are available only while this experiment is running.")
     with st.form("evaluation-controls"):
-        active = st.toggle("Enabled", value=current.active, disabled=not running)
-        interval = st.number_input(
-            "Episodes between evaluations",
-            min_value=1,
-            value=current.interval,
-            step=1,
-            disabled=not running,
-        )
-        episodes = st.number_input(
-            "Evaluation episodes",
-            min_value=1,
-            value=current.episodes,
-            step=1,
-            disabled=not running,
+        st.caption(
+            f"Protocol: evaluation enabled every "
+            f"{current.interval_decisions:,} decisions, "
+            f"{current.episodes} games (fixed)."
         )
         watch = st.toggle(
             "Watch each evaluation in a local Gym window",
@@ -463,9 +456,9 @@ def _render_live_dashboard(st: Any, config: ExperimentConfig) -> None:
                 config.agent_name,
                 str(status["run_id"]),
                 EvaluationControls(
-                    active=active,
-                    interval=int(interval),
-                    episodes=int(episodes),
+                    active=current.active,
+                    interval_decisions=current.interval_decisions,
+                    episodes=current.episodes,
                     watch=watch,
                 ),
             )
@@ -485,7 +478,7 @@ def _controls_from_status(
             pass
     return EvaluationControls(
         active=config.evaluation.active,
-        interval=config.evaluation.interval,
+        interval_decisions=config.evaluation.interval_decisions,
         episodes=config.evaluation.episodes,
     )
 

@@ -3,7 +3,7 @@ reset: false
 seed: 42
 
 run:
-  episodes: 2000
+  decisions: 25_000_000
 
 environment:
   env_id: ALE/Pong-v5
@@ -14,7 +14,7 @@ environment:
 
 evaluation:
   active: true
-  interval: 50
+  interval_decisions: 500_000
   episodes: 20
 
 dashboard:
@@ -22,10 +22,11 @@ dashboard:
 
 dqn:
   memory_capacity: 100000
-  gradient_steps_per_train: 150
+  gradient_steps_per_train: 100
+  training_interval_decisions: 2_500
   mini_batch_size: 32
   warmup_size: 20000
-  epsilon_decay_steps: 2500
+  epsilon_decay_decisions: 24_980_000
   sampling_strategy: PER
   priority_alpha: 0.5
   importance_beta_start: 0.4

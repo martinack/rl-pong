@@ -3,7 +3,7 @@ reset: true
 seed: 13373
 
 run:
-  episodes: 10_000
+  decisions: 25_000_000
 
 environment:
   env_id: ALE/Pong-v5
@@ -14,7 +14,7 @@ environment:
 
 evaluation:
   active: true
-  interval: 200
+  interval_decisions: 500_000
   episodes: 20
 
 dashboard:
@@ -33,12 +33,13 @@ dqn:
   # Training size settings:
   mini_batch_size: 32
   gradient_steps_per_train: 100
+  training_interval_decisions: 2_500
   target_sync_interval: 600
   learning_rate: 0.0001
   max_grad_norm: 10.0
   gamma: 0.99
 
   # Exploration settings:
-  epsilon_decay_steps: 10_000
+  epsilon_decay_decisions: 24_980_000
   epsilon_start: 1.0
   epsilon_end: 0.1

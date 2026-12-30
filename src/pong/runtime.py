@@ -14,13 +14,13 @@ from uuid import uuid4
 
 
 _AGENT_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
-_RUNTIME_VERSION = 1
+_RUNTIME_VERSION = 2
 
 
 @dataclass(frozen=True)
 class EvaluationControls:
     active: bool
-    interval: int
+    interval_decisions: int
     episodes: int
     watch: bool = False
 
@@ -29,8 +29,12 @@ class EvaluationControls:
             raise ValueError("evaluation.active must be a boolean")
         if not isinstance(self.watch, bool):
             raise ValueError("evaluation.watch must be a boolean")
-        if isinstance(self.interval, bool) or not isinstance(self.interval, int) or self.interval <= 0:
-            raise ValueError("evaluation.interval must be a positive integer")
+        if (
+            isinstance(self.interval_decisions, bool)
+            or not isinstance(self.interval_decisions, int)
+            or self.interval_decisions <= 0
+        ):
+            raise ValueError("evaluation.interval_decisions must be a positive integer")
         if isinstance(self.episodes, bool) or not isinstance(self.episodes, int) or self.episodes <= 0:
             raise ValueError("evaluation.episodes must be a positive integer")
 
@@ -80,11 +84,15 @@ class RuntimeController:
         self,
         agent_name: str,
         *,
-        configured_episodes: int,
+        configured_decisions: int,
         controls: EvaluationControls,
     ) -> None:
-        if isinstance(configured_episodes, bool) or not isinstance(configured_episodes, int) or configured_episodes <= 0:
-            raise ValueError("configured_episodes must be a positive integer")
+        if (
+            isinstance(configured_decisions, bool)
+            or not isinstance(configured_decisions, int)
+            or configured_decisions <= 0
+        ):
+            raise ValueError("configured_decisions must be a positive integer")
         self.agent_name = agent_name
         self.status_path, self.controls_path = runtime_paths(agent_name)
         self.run_id = str(uuid4())
@@ -97,9 +105,11 @@ class RuntimeController:
             "state": "running",
             "started_at": self.started_at,
             "updated_at": self.started_at,
-            "configured_episodes": configured_episodes,
+            "configured_decisions": configured_decisions,
+            "completed_decisions": 0,
             "completed_episodes": 0,
-            "training_calls": 0,
+            "training_batches": 0,
+            "optimizer_steps": 0,
             "epsilon": None,
             "last_episode": None,
             "evaluation": asdict(controls),
@@ -116,6 +126,14 @@ class RuntimeController:
             with self.controls_path.open(encoding="utf-8") as file:
                 raw = json.load(file)
             controls = _parse_controls(raw, expected_run_id=self.run_id)
+            if (
+                controls.active != self.controls.active
+                or controls.interval_decisions != self.controls.interval_decisions
+                or controls.episodes != self.controls.episodes
+            ):
+                raise ValueError(
+                    "evaluation activation, interval, and game count are fixed by the protocol"
+                )
         except (FileNotFoundError, OSError, json.JSONDecodeError, ValueError) as error:
             self.status["control_error"] = f"Ignoring evaluation controls: {error}"
             self._write_status()
@@ -130,22 +148,28 @@ class RuntimeController:
     def update_progress(
         self,
         *,
+        completed_decisions: int,
         completed_episodes: int,
-        training_calls: int,
+        training_batches: int,
+        optimizer_steps: int,
         epsilon: float | None,
         steps: int,
         reward: float,
         loss: float | None,
+        episode_complete: bool,
     ) -> None:
         self.status.update(
             {
+                "completed_decisions": completed_decisions,
                 "completed_episodes": completed_episodes,
-                "training_calls": training_calls,
+                "training_batches": training_batches,
+                "optimizer_steps": optimizer_steps,
                 "epsilon": epsilon,
                 "last_episode": {
                     "steps": steps,
                     "reward": reward,
                     "loss": loss,
+                    "complete": episode_complete,
                 },
                 "evaluation": asdict(self.controls),
             }
@@ -179,7 +203,7 @@ def _parse_controls(raw: Any, *, expected_run_id: str) -> EvaluationControls:
     evaluation = raw["evaluation"]
     if not isinstance(evaluation, dict) or set(evaluation) != {
         "active",
-        "interval",
+        "interval_decisions",
         "episodes",
         "watch",
     }:

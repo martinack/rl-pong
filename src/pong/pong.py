@@ -19,12 +19,13 @@ class PongSettings:
     agent_name: str = "player"
     env_id: str = "ALE/Pong-v5"
     episodes: int = 1
+    decisions: int | None = None
     max_steps: int = 1000
     render_mode: str = "human"
     frame_delay: float = 0.0
     obs_type: str = "grayscale"
     evaluation_active: bool = False
-    evaluation_interval: int = 50
+    evaluation_interval_decisions: int = 500_000
     evaluation_episodes: int = 20
     seed: int | None = None
 
@@ -165,105 +166,141 @@ def play_pong(
     reporter: Reporter,
     runtime: RuntimeController | None = None,
 ) -> None:
-    if settings.evaluation_interval <= 0:
-        raise ValueError("evaluation_interval must be positive")
+    if settings.evaluation_interval_decisions <= 0:
+        raise ValueError("evaluation_interval_decisions must be positive")
+    if settings.decisions is not None and settings.decisions <= 0:
+        raise ValueError("decisions must be positive")
 
     env = _make_pong_environment(settings)
 
     try:
         overall_reward = 0.0
+        rolling_rewards: list[float] = []
+        reported_decisions = getattr(reporter, "training_decisions", 0)
+        reported_episodes = getattr(reporter, "training_episodes", 0)
+        total_decisions = reported_decisions if isinstance(reported_decisions, int) else 0
+        completed_episodes = (
+            reported_episodes if isinstance(reported_episodes, int) else 0
+        )
+        starting_episodes = completed_episodes
+        episode = completed_episodes
 
-        rolling_reward_size = 20
-        rolling_rewards = [0 for _ in range(rolling_reward_size)]
-        rolling_index = 0
-        rolling_average = 0
-        
-        for episode in range(1, settings.episodes + 1):
-            total_reward, step = _play_episode(
-                env,
-                settings,
-                agent,
-                explore=True,
-                observe=True,
-                frame_delay=settings.frame_delay,
-                reset_seed=settings.seed if episode == 1 else None,
+        while (
+            total_decisions < settings.decisions
+            if settings.decisions is not None
+            else episode - starting_episodes < settings.episodes
+        ):
+            episode += 1
+            observation, _ = env.reset(
+                seed=settings.seed if episode == 1 else None
             )
+            total_reward = 0.0
+            losses: list[float] = []
+            environment_done = False
 
-            training_loss = agent.train()
-            overall_reward += total_reward
-            average_reward = overall_reward / episode
-
-            rolling_rewards[rolling_index] = total_reward
-            rolling_index = (rolling_index + 1) % 20
-            rolling_average = sum(rolling_rewards) / len(rolling_rewards)
-
-            reporter.record(episode, step, total_reward, training_loss, agent)
-            if episode % 10 == 0:
-                logger.info(
-                    "agent=%s episode=%d steps=%d reward=%.1f "
-                    "rolling_average=%s average_reward=%.1f",
-                    settings.agent_name,
-                    episode,
-                    step,
-                    total_reward,
-                    rolling_average,
-                    average_reward,
-                )
-
-            controls = (
-                runtime.poll_controls()
-                if runtime is not None
-                else EvaluationControls(
-                    active=settings.evaluation_active,
-                    interval=settings.evaluation_interval,
-                    episodes=settings.evaluation_episodes,
-                )
+            remaining = (
+                settings.decisions - total_decisions
+                if settings.decisions is not None
+                else settings.max_steps
             )
-            training_calls = getattr(agent, "trainings", 0)
-            if controls.active and episode % controls.interval == 0:
-                evaluation_settings = replace(
-                    settings,
-                    evaluation_episodes=controls.episodes,
-                )
-                if runtime is None:
-                    evaluation = evaluate_pong(evaluation_settings, agent)
-                else:
+            step_limit = min(settings.max_steps, remaining)
+
+            for step in range(1, step_limit + 1):
+                action = agent.act(observation, explore=True)
+                observation, reward, terminated, truncated, _ = env.step(action)
+                environment_done = terminated or truncated
+                agent.observe(reward, observation, environment_done)
+                total_decisions += 1
+                total_reward += float(reward)
+
+                training_loss = agent.train()
+                if training_loss is not None:
+                    losses.append(float(training_loss))
+
+                if (
+                    settings.evaluation_active
+                    and total_decisions % settings.evaluation_interval_decisions == 0
+                ):
+                    controls = runtime.poll_controls() if runtime is not None else None
+                    watch = controls.watch if controls is not None else False
                     evaluation = evaluate_pong(
-                        evaluation_settings,
+                        settings,
                         agent,
-                        render_mode="human" if controls.watch else "rgb_array",
-                        frame_delay=(
-                            _WATCH_EVALUATION_FRAME_DELAY if controls.watch else 0.0
+                        **(
+                            {
+                                "render_mode": "human" if watch else "rgb_array",
+                                "frame_delay": (
+                                    _WATCH_EVALUATION_FRAME_DELAY if watch else 0.0
+                                ),
+                            }
+                            if runtime is not None
+                            else {}
                         ),
                     )
-                reporter.record_evaluation(
-                    episode=episode,
-                    epsilon=getattr(agent, "epsilon", 0.0),
-                    episode_rewards=evaluation.episode_rewards,
-                    mean_reward=evaluation.mean_reward,
-                    median_reward=evaluation.median_reward,
-                    ci_lower=evaluation.ci_lower,
-                    ci_upper=evaluation.ci_upper,
-                )
+                    reporter.record_evaluation(
+                        episode=episode,
+                        training_decisions=total_decisions,
+                        training_episodes=completed_episodes,
+                        epsilon=getattr(agent, "epsilon", 0.0),
+                        episode_rewards=evaluation.episode_rewards,
+                        mean_reward=evaluation.mean_reward,
+                        median_reward=evaluation.median_reward,
+                        ci_lower=evaluation.ci_lower,
+                        ci_upper=evaluation.ci_upper,
+                    )
+
+                if settings.frame_delay > 0:
+                    time.sleep(settings.frame_delay)
+                if environment_done:
+                    break
+
+            partial = (
+                settings.decisions is not None
+                and total_decisions == settings.decisions
+                and not environment_done
+                and step < settings.max_steps
+            )
+            if not partial:
+                completed_episodes += 1
+
+            loss_average = sum(losses) / len(losses) if losses else None
+            overall_reward += total_reward
+            rolling_rewards.append(total_reward)
+            rolling_rewards = rolling_rewards[-20:]
+            reporter.record(
+                episode,
+                step,
+                total_reward,
+                loss_average,
+                agent,
+                training_decisions=total_decisions,
+                training_episodes=completed_episodes,
+                episode_complete=not partial,
+            )
+
+            if episode % 10 == 0:
                 logger.info(
-                    "agent=%s evaluation episodes=%d mean_reward=%.2f "
-                    "median_reward=%.2f ci95=[%.2f, %.2f]",
+                    "agent=%s episode=%d decisions=%d reward=%.1f "
+                    "rolling_average=%.1f average_reward=%.1f",
                     settings.agent_name,
-                    len(evaluation.episode_rewards),
-                    evaluation.mean_reward,
-                    evaluation.median_reward,
-                    evaluation.ci_lower,
-                    evaluation.ci_upper,
+                    episode,
+                    total_decisions,
+                    total_reward,
+                    sum(rolling_rewards) / len(rolling_rewards),
+                    overall_reward / episode,
                 )
 
             if runtime is not None:
                 runtime.update_progress(
-                    completed_episodes=episode,
-                    training_calls=training_calls,
+                    completed_decisions=total_decisions,
+                    completed_episodes=completed_episodes,
+                    training_batches=getattr(agent, "trainings", 0),
+                    optimizer_steps=getattr(agent, "optimizer_steps", 0),
                     epsilon=getattr(agent, "epsilon", None),
                     steps=step,
                     reward=total_reward,
-                    loss=training_loss,
+                    loss=loss_average,
+                    episode_complete=not partial,
                 )
             
     finally:

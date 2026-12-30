@@ -59,5 +59,4 @@ class MemoryAgent(Agent):
         self.memory.push(self.state, self.action, reward, new_state, done)
 
     def train(self) -> float:
-        print(f"Memory size: {len(self.memory)}")
         pass

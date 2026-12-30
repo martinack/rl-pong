@@ -11,6 +11,7 @@ class Reporter:
         "training_decisions",
         "training_episodes",
         "episode",
+        "episode_complete",
         "steps",
         "reward",
         "loss",
@@ -41,6 +42,7 @@ class Reporter:
         self.report_path = f"reports/{self.report}.csv"
         self.evaluation_report_path = f"reports/{self.report}-evaluation.csv"
         self.training_decisions = 0
+        self.training_episodes = 0
         self.training_decisions_by_episode: dict[int, int] = {}
         self.break_even_reached = False
 
@@ -48,16 +50,34 @@ class Reporter:
         self._ensure_training_report(report_path_obj)
         self._load_break_even_status()
 
-    def record(self, episode, steps, reward, loss, agent):
-        self.training_decisions += steps
+    def record(
+        self,
+        episode,
+        steps,
+        reward,
+        loss,
+        agent,
+        *,
+        training_decisions: int | None = None,
+        training_episodes: int | None = None,
+        episode_complete: bool = True,
+    ):
+        self.training_decisions = (
+            self.training_decisions + steps
+            if training_decisions is None
+            else training_decisions
+        )
+        completed = episode if training_episodes is None else training_episodes
+        self.training_episodes = completed
         self.training_decisions_by_episode[episode] = self.training_decisions
 
         self.record_buffer.append(
             {
                 "seed": self.seed if self.seed is not None else "",
                 "training_decisions": self.training_decisions,
-                "training_episodes": episode,
+                "training_episodes": completed,
                 "episode": episode,
+                "episode_complete": episode_complete,
                 "steps": steps,
                 "reward": reward,
                 "loss": loss,
@@ -80,6 +100,8 @@ class Reporter:
         ci_lower: float,
         ci_upper: float,
         episode: int | None = None,
+        training_decisions: int | None = None,
+        training_episodes: int | None = None,
     ) -> None:
         evaluation_path = Path(self.evaluation_report_path)
         self._ensure_evaluation_report(evaluation_path)
@@ -90,10 +112,22 @@ class Reporter:
             writer.writerow(
                 {
                     "seed": self.seed if self.seed is not None else "",
-                    "training_decisions": self.training_decisions,
-                    "training_episodes": episode if episode is not None else "",
+                    "training_decisions": (
+                        self.training_decisions
+                        if training_decisions is None
+                        else training_decisions
+                    ),
+                    "training_episodes": (
+                        training_episodes
+                        if training_episodes is not None
+                        else episode if episode is not None else ""
+                    ),
                     "evaluation_score": mean_reward,
-                    "evaluation_point": self.training_decisions,
+                    "evaluation_point": (
+                        self.training_decisions
+                        if training_decisions is None
+                        else training_decisions
+                    ),
                     "break_even_status": self.break_even_reached,
                     "episode": episode if episode is not None else "",
                     "epsilon": epsilon,
@@ -122,6 +156,7 @@ class Reporter:
                     self.training_decisions_by_episode[episode] = decisions
                 if rows:
                     self.training_decisions = int(rows[-1]["training_decisions"])
+                    self.training_episodes = int(rows[-1]["training_episodes"])
                 return
 
         cumulative_decisions = 0
@@ -137,6 +172,7 @@ class Reporter:
                         "seed": self.seed if self.seed is not None else row.get("seed", ""),
                         "training_decisions": cumulative_decisions,
                         "training_episodes": episode,
+                        "episode_complete": row.get("episode_complete", "True"),
                         **{
                             field: row.get(field, "")
                             for field in self.training_fieldnames
@@ -144,11 +180,16 @@ class Reporter:
                                 "seed",
                                 "training_decisions",
                                 "training_episodes",
+                                "episode_complete",
                             }
                         },
                     }
                 )
         self.training_decisions = cumulative_decisions
+        if rows:
+            self.training_episodes = int(
+                rows[-1].get("training_episodes", rows[-1]["episode"])
+            )
 
     def _ensure_evaluation_report(self, evaluation_path: Path) -> None:
         if not evaluation_path.exists():

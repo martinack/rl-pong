@@ -22,7 +22,7 @@ _AGENT_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 
 @dataclass(frozen=True)
 class RunConfig:
-    episodes: int
+    decisions: int
 
 
 @dataclass(frozen=True)
@@ -37,7 +37,7 @@ class EnvironmentConfig:
 @dataclass(frozen=True)
 class EvaluationConfig:
     active: bool
-    interval: int
+    interval_decisions: int
     episodes: int
 
 
@@ -50,9 +50,10 @@ class DashboardConfig:
 class DQNConfig:
     memory_capacity: int
     gradient_steps_per_train: int
+    training_interval_decisions: int
     mini_batch_size: int
     warmup_size: int
-    epsilon_decay_steps: int
+    epsilon_decay_decisions: int
     sampling_strategy: str
     priority_alpha: float
     importance_beta_start: float
@@ -140,8 +141,10 @@ def _parse_experiment_config(raw: dict[str, Any]) -> ExperimentConfig:
     seed = _integer(raw["seed"], "seed", minimum=0)
 
     run_raw = _mapping(raw["run"], "run")
-    _require_keys(run_raw, {"episodes"}, "run")
-    run = RunConfig(episodes=_integer(run_raw["episodes"], "run.episodes", minimum=1))
+    _require_keys(run_raw, {"decisions"}, "run")
+    run = RunConfig(
+        decisions=_integer(run_raw["decisions"], "run.decisions", minimum=1)
+    )
 
     environment_raw = _mapping(raw["environment"], "environment")
     _require_keys(
@@ -164,10 +167,18 @@ def _parse_experiment_config(raw: dict[str, Any]) -> ExperimentConfig:
     )
 
     evaluation_raw = _mapping(raw["evaluation"], "evaluation")
-    _require_keys(evaluation_raw, {"active", "interval", "episodes"}, "evaluation")
+    _require_keys(
+        evaluation_raw,
+        {"active", "interval_decisions", "episodes"},
+        "evaluation",
+    )
     evaluation = EvaluationConfig(
         active=_bool(evaluation_raw["active"], "evaluation.active"),
-        interval=_integer(evaluation_raw["interval"], "evaluation.interval", minimum=1),
+        interval_decisions=_integer(
+            evaluation_raw["interval_decisions"],
+            "evaluation.interval_decisions",
+            minimum=1,
+        ),
         episodes=_integer(evaluation_raw["episodes"], "evaluation.episodes", minimum=1),
     )
 
@@ -192,9 +203,10 @@ def _parse_experiment_config(raw: dict[str, Any]) -> ExperimentConfig:
         {
             "memory_capacity",
             "gradient_steps_per_train",
+            "training_interval_decisions",
             "mini_batch_size",
             "warmup_size",
-            "epsilon_decay_steps",
+            "epsilon_decay_decisions",
             "sampling_strategy",
             "target_sync_interval",
             "gamma",
@@ -214,9 +226,18 @@ def _parse_experiment_config(raw: dict[str, Any]) -> ExperimentConfig:
     dqn = DQNConfig(
         memory_capacity=_integer(dqn_raw["memory_capacity"], "dqn.memory_capacity", minimum=1),
         gradient_steps_per_train=_integer(dqn_raw["gradient_steps_per_train"], "dqn.gradient_steps_per_train", minimum=1),
+        training_interval_decisions=_integer(
+            dqn_raw["training_interval_decisions"],
+            "dqn.training_interval_decisions",
+            minimum=1,
+        ),
         mini_batch_size=_integer(dqn_raw["mini_batch_size"], "dqn.mini_batch_size", minimum=1),
         warmup_size=_integer(dqn_raw["warmup_size"], "dqn.warmup_size", minimum=1),
-        epsilon_decay_steps=_integer(dqn_raw["epsilon_decay_steps"], "dqn.epsilon_decay_steps", minimum=1),
+        epsilon_decay_decisions=_integer(
+            dqn_raw["epsilon_decay_decisions"],
+            "dqn.epsilon_decay_decisions",
+            minimum=1,
+        ),
         sampling_strategy=_sampling_strategy(
             dqn_raw["sampling_strategy"], "dqn.sampling_strategy"
         ),
